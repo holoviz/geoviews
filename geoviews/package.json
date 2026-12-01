@@ -9,7 +9,7 @@
   },
   "dependencies": {
     "@bokeh/bokehjs": "^3.10.0",
-    "@stylistic/eslint-plugin": "^5.9.0",
+    "@stylistic/eslint-plugin": "^6.0.0",
     "@typescript-eslint/eslint-plugin": "^8.56.1",
     "@typescript-eslint/parser": "^8.56.1",
     "eslint": "^10.0.0",

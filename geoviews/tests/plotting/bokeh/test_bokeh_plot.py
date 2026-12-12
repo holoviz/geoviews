@@ -1,6 +1,7 @@
 import pyviz_comms as comms
 from holoviews.plotting.bokeh.element import ElementPlot
 from param import concrete_descendents
+from shapely.geometry import LinearRing
 
 import geoviews as gv
 
@@ -23,3 +24,9 @@ class TestBokehPlot:
         bokeh_renderer.comm_manager = self.comm_manager
         for plot, padding in self._padding.items():
             plot.padding = padding
+
+    def test_shape_linearring_bokeh(self):
+        ring = LinearRing([(0, 0), (0, 1), (1, 1), (0, 0)])
+        plot = bokeh_renderer.get_plot(gv.Shape(ring))
+        assert len(plot.handles["source"].data["xs"]) == 1
+        assert len(plot.handles["source"].data["ys"]) == 1

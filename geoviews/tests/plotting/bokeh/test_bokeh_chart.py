@@ -257,3 +257,71 @@ def test_graph_categorical_nodes():
     graph = gv.Graph(((["A"], ["B"]), gv.Nodes([(0, 0, "A"), (1, 1, "B")])))
     plot = bokeh_renderer.get_plot(graph)
     assert plot.state is not None
+
+
+class TestPointPlot(TestBokehPlot):
+    def test_points_null_coordinates_with_color_dim(self):
+        data = {"x": [10, None], "y": [10, None], "color": [1, 2]}
+        pts = gv.Points(data, ["x", "y"], ["color"]).opts(color=gv.dim("color"))
+
+        plot = bokeh_renderer.get_plot(pts)
+        source = plot.handles["source"]
+        glyph = plot.handles["glyph"]
+
+        assert len(source.data["x"]) == 1
+        assert glyph.fill_color == 1
+
+    def test_points_null_coordinates_with_multiple_dims(self):
+        data = {
+            "x": [10, None, 20],
+            "y": [10, None, 20],
+            "color": [1, 2, 3],
+            "size": [5, 10, 15],
+        }
+        pts = gv.Points(data, ["x", "y"], ["color", "size"]).opts(
+            color=gv.dim("color"), size=gv.dim("size")
+        )
+
+        plot = bokeh_renderer.get_plot(pts)
+        source = plot.handles["source"]
+
+        assert len(source.data["x"]) == 2
+        assert list(source.data["color"]) == [1, 3]
+        assert list(source.data["size"]) == [5, 15]
+
+    def test_points_null_coordinates_plate_carree_projection(self):
+        from cartopy import crs as ccrs
+
+        data = {"x": [10, None, 20], "y": [10, None, 20], "color": [1, 2, 3]}
+        pts = gv.Points(data, ["x", "y"], ["color"]).opts(
+            color=gv.dim("color"), projection=ccrs.PlateCarree()
+        )
+
+        plot = bokeh_renderer.get_plot(pts)
+        source = plot.handles["source"]
+
+        assert len(source.data["x"]) == 2
+        assert list(source.data["color"]) == [1, 3]
+
+    def test_points_null_coordinates_holomap_update(self):
+        import holoviews as hv
+
+        hmap = hv.HoloMap(
+            {
+                0: gv.Points(
+                    {"x": [10, None, 15], "y": [10, None, 15], "color": [1, 2, 3]},
+                    ["x", "y"],
+                    ["color"],
+                ),
+                1: gv.Points(
+                    {"x": [None, 20, 30], "y": [None, 20, 30], "color": [4, 5, 6]},
+                    ["x", "y"],
+                    ["color"],
+                ),
+            }
+        ).opts(color=gv.dim("color"))
+
+        plot = bokeh_renderer.get_plot(hmap)
+        assert list(plot.handles["source"].data["color"]) == [1, 3]
+        plot.update((1,))
+        assert list(plot.handles["source"].data["color"]) == [5, 6]

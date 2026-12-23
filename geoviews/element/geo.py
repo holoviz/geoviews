@@ -291,8 +291,13 @@ class WMTS(_GeoFeature):
 
     layer = param.String(doc="The layer on the tile service")
 
+    _attribution = ""
+
     def __init__(self, data, kdims=None, vdims=None, **params):
-        if _check_bokeh_mercator(data) or isinstance(data, GoogleTiles):
+        if _check_bokeh_mercator(data):
+            self._attribution = data.attribution
+            data = data.url
+        elif isinstance(data, GoogleTiles):
             data = data.url
         elif WebMapTileService and isinstance(data, WebMapTileService):
             pass
@@ -302,6 +307,13 @@ class WMTS(_GeoFeature):
                 f"xyzservices.TileProvider not a {type(data).__name__} type."
             )
         super().__init__(data, kdims=kdims, vdims=vdims, **params)
+
+    def clone(self, data=None, shared_data=True, new_type=None, *args, **overrides):
+        clone = super().clone(data, shared_data, new_type, *args, **overrides)
+        # Keep the source credit when cloning the URL, not when replacing the source.
+        if isinstance(clone, WMTS) and ((data is None and shared_data) or data == self.data):
+            clone._attribution = self._attribution
+        return clone
 
     def __call__(self, *args, **kwargs):
         return self.opts(*args, **kwargs)

@@ -142,14 +142,18 @@ class TilePlot(GeoPlot):
             for zoom in ("min_zoom", "max_zoom"):
                 if zoom in style:
                     params[zoom] = style[zoom]
-            for key, attribution in _ATTRIBUTIONS.items():
-                if all(k in element.data for k in key):
-                    params["attribution"] = attribution
+            if element._attribution:
+                params["attribution"] = element._attribution
+            else:
+                for key, attribution in _ATTRIBUTIONS.items():
+                    if all(k in element.data for k in key):
+                        params["attribution"] = attribution
 
         return {}, {"tile_source": tile_source(**params)}, style
 
     def _update_glyph(self, renderer, properties, mapping, glyph, source=None, data=None):
-        glyph.url = mapping["tile_source"].url
+        tile_source = mapping["tile_source"]
+        glyph.update(url=tile_source.url, attribution=tile_source.attribution)
         glyph.update(**{k: v for k, v in properties.items() if k in glyph.properties()})
         renderer.update(**{k: v for k, v in properties.items() if k in renderer.properties()})
 

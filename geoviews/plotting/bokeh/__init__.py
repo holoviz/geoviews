@@ -14,6 +14,7 @@ from holoviews.plotting.bokeh.graphs import GraphPlot, TriMeshPlot
 from holoviews.plotting.bokeh.hex_tiles import HexTilesPlot, hex_binning
 from holoviews.plotting.bokeh.path import ContourPlot, PathPlot, PolygonPlot
 from holoviews.plotting.bokeh.raster import QuadMeshPlot, RasterPlot, RGBPlot
+from shapely.geometry import LinearRing, Polygon
 
 from ...element import (
     RGB,
@@ -263,16 +264,20 @@ class GeoSegmentsPlot(GeoPlot, SegmentPlot):
 
 class GeoShapePlot(GeoPolygonPlot):
     def get_data(self, element, ranges, style):
-        if not isinstance(element.data["geometry"], poly_types):
+        data = element.data
+        geom = data["geometry"]
+        if not isinstance(geom, poly_types):
             style["fill_alpha"] = 0
-        if isinstance(element.data["geometry"], line_types):
+        if isinstance(geom, line_types):
             el_type = Contours
             style["plot_method"] = "multi_line"
             style.pop("fill_color", None)
             style.pop("fill_alpha", None)
         else:
             el_type = Polygons
-        polys = el_type([element.data], crs=element.crs, **util.get_param_values(element))
+            if isinstance(geom, LinearRing):
+                data = dict(data, geometry=Polygon(geom))
+        polys = el_type([data], crs=element.crs, **util.get_param_values(element))
         return super().get_data(polys, ranges, style)
 
 

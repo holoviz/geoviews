@@ -31,6 +31,10 @@ GeoViews subpackages
 `element`_
   Core elements that form the basis of geographic visualizations.
 
+`feature`_
+  Predefined geographic features (land, ocean, coastline, borders, etc.)
+  wrapping Cartopy's Natural Earth data.
+
 `links`_
   Tools for linking different elements and streams.
 
@@ -62,6 +66,7 @@ GeoViews subpackages
    annotators <geoviews.annotators>
    data <geoviews.data>
    element <geoviews.element>
+   feature <geoviews.feature>
    links <geoviews.links>
    models <geoviews.models>
    operation <geoviews.operation>
@@ -76,6 +81,7 @@ GeoViews subpackages
 .. _annotators: geoviews.annotators.html
 .. _data: geoviews.data.html
 .. _element: geoviews.element.html
+.. _feature: geoviews.feature.html
 .. _links: geoviews.links.html
 .. _models: geoviews.models.html
 .. _operation: geoviews.operation.html

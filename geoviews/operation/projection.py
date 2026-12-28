@@ -9,7 +9,7 @@ from cartopy import crs as ccrs
 from holoviews.core.data import MultiInterface
 from holoviews.core.util import cartesian_product, get_param_values
 from holoviews.operation import Operation
-from shapely.geometry import MultiPolygon, Polygon
+from shapely.geometry import LineString, MultiPolygon, Polygon
 from shapely.geometry.collection import GeometryCollection
 
 from ..data import GeoPandasInterface
@@ -54,6 +54,280 @@ def _make_valid(geom, proj_geom, crs):
                 proj_geom = proj_geom_list[0]
 
     return proj_geom
+
+
+def _is_constant_values(arr):
+    """Return (True, constant_value) if all non-missing values in arr are equal."""
+    if len(arr) == 0:
+        return True, None
+    series = pd.Series(arr) if pd is not None else None
+    if series is not None:
+        non_na = series.dropna()
+        if len(non_na) == 0:
+            return True, arr[0]
+        first = non_na.iloc[0]
+        if bool((non_na == first).all()):
+            return True, first
+        return False, None
+    first = arr[0]
+    if np.all(arr == first):
+        return True, first
+    return False, None
+
+
+def _project_line_with_samples(geom, crs, proj):
+    """Project a LineString/MultiLineString segment-by-segment, tracking source
+    interpolation parameters for each projected vertex.
+    """
+    if geom.geom_type == "LineString":
+        subgeoms = [geom]
+    elif geom.geom_type == "MultiLineString":
+        subgeoms = list(geom.geoms)
+    else:
+        return None
+
+    out_xs = []
+    out_ys = []
+    samples = []
+
+    for sub_idx, subgeom in enumerate(subgeoms):
+        coords = np.asarray(subgeom.coords, dtype=float)
+        n_coords = len(coords)
+        if n_coords == 0:
+            continue
+        if n_coords == 1:
+            pt = proj.transform_points(crs, coords[:1, 0], coords[:1, 1])[0, :2]
+            if np.all(np.isfinite(pt)):
+                if out_xs:
+                    out_xs.append(np.nan)
+                    out_ys.append(np.nan)
+                    samples.append(None)
+                out_xs.append(float(pt[0]))
+                out_ys.append(float(pt[1]))
+                samples.append((sub_idx, 0, 0, 0.0))
+            continue
+
+        need_break = True
+        for i in range(n_coords - 1):
+            seg = LineString([coords[i], coords[i + 1]])
+            try:
+                seg_proj = proj.project_geometry(seg, crs)
+            except Exception:
+                need_break = True
+                continue
+
+            if seg_proj.geom_type == "LineString":
+                parts = [seg_proj] if len(seg_proj.coords) >= 1 else []
+            elif hasattr(seg_proj, "geoms"):
+                parts = [
+                    p for p in seg_proj.geoms if p.geom_type == "LineString" and len(p.coords) >= 1
+                ]
+            else:
+                parts = []
+
+            if not parts:
+                need_break = True
+                continue
+
+            part_coords = [np.asarray(p.coords, dtype=float)[:, :2] for p in parts]
+            part_cum_dists = []
+            running_dist = 0.0
+            for pc in part_coords:
+                if len(pc) > 1:
+                    dists = np.hypot(np.diff(pc[:, 0]), np.diff(pc[:, 1]))
+                    cum = np.concatenate(([0.0], np.cumsum(dists)))
+                else:
+                    cum = np.array([0.0])
+                part_cum_dists.append(cum + running_dist)
+                running_dist = float(part_cum_dists[-1][-1])
+
+            if running_dist > 0:
+                part_fracs = [cum / running_dist for cum in part_cum_dists]
+            else:
+                part_fracs = [np.linspace(0.0, 1.0, len(pc)) for pc in part_coords]
+            part_fracs[0][0] = 0.0
+            part_fracs[-1][-1] = 1.0
+
+            for part_idx, (pc, pfracs) in enumerate(zip(part_coords, part_fracs)):
+                if part_idx > 0:
+                    need_break = True
+                start_idx = 0
+                if (
+                    not need_break
+                    and out_xs
+                    and np.allclose([out_xs[-1], out_ys[-1]], pc[0], atol=1e-9, rtol=0)
+                ):
+                    start_idx = 1
+                elif out_xs:
+                    out_xs.append(np.nan)
+                    out_ys.append(np.nan)
+                    samples.append(None)
+
+                for j in range(start_idx, len(pc)):
+                    out_xs.append(float(pc[j, 0]))
+                    out_ys.append(float(pc[j, 1]))
+                    samples.append((sub_idx, i, i + 1, float(pfracs[j])))
+                need_break = False
+
+    if not out_xs:
+        return None
+    return np.asarray(out_xs, dtype=float), np.asarray(out_ys, dtype=float), samples
+
+
+def _interpolate_column(arr, n_proj, sub_slices, samples):
+    """Map a source value array onto projected line vertices."""
+    dtype = arr.dtype
+    is_float = np.issubdtype(dtype, np.floating)
+    is_numeric = np.issubdtype(dtype, np.number) and not np.issubdtype(dtype, np.complexfloating)
+    is_datetime = np.issubdtype(dtype, np.datetime64) or np.issubdtype(dtype, np.timedelta64)
+
+    if is_numeric and not is_float:
+        out = np.empty(n_proj, dtype=float)
+        for idx, sample in enumerate(samples):
+            if sample is None:
+                out[idx] = np.nan
+            else:
+                sub_idx, i0, i1, frac = sample
+                s_arr = sub_slices[sub_idx]
+                v0, v1 = float(s_arr[i0]), float(s_arr[i1])
+                if frac == 0.0:
+                    out[idx] = v0
+                elif frac == 1.0:
+                    out[idx] = v1
+                else:
+                    out[idx] = v0 + frac * (v1 - v0)
+        return out
+
+    if is_float:
+        out = np.empty(n_proj, dtype=dtype)
+        for idx, sample in enumerate(samples):
+            if sample is None:
+                out[idx] = np.nan
+            else:
+                sub_idx, i0, i1, frac = sample
+                s_arr = sub_slices[sub_idx]
+                v0, v1 = s_arr[i0], s_arr[i1]
+                if frac == 0.0:
+                    out[idx] = v0
+                elif frac == 1.0:
+                    out[idx] = v1
+                else:
+                    out[idx] = v0 + frac * (v1 - v0)
+        return out
+
+    if is_datetime:
+        unit = np.datetime_data(dtype)[0]
+        nat_obj = (
+            np.datetime64("NaT", unit)
+            if np.issubdtype(dtype, np.datetime64)
+            else np.timedelta64("NaT", unit)
+        )
+        nat_int = int(nat_obj.astype("int64"))
+        int_slices = [s.astype("int64") for s in sub_slices]
+        out = np.empty(n_proj, dtype=dtype)
+        for idx, sample in enumerate(samples):
+            if sample is None:
+                out[idx] = nat_obj
+            else:
+                sub_idx, i0, i1, frac = sample
+                s_arr = int_slices[sub_idx]
+                v0, v1 = int(s_arr[i0]), int(s_arr[i1])
+                if nat_int in (v0, v1):
+                    out[idx] = (s_arr[i0] if frac < 0.5 else s_arr[i1]).astype(dtype)
+                elif frac == 0.0:
+                    out[idx] = np.int64(v0).astype(dtype)
+                elif frac == 1.0:
+                    out[idx] = np.int64(v1).astype(dtype)
+                else:
+                    interp = v0 + round(frac * float(v1 - v0))
+                    out[idx] = np.int64(interp).astype(dtype)
+        return out
+
+    out_dtype = np.dtype(object) if np.issubdtype(dtype, np.str_) else dtype
+    out = np.empty(n_proj, dtype=out_dtype)
+    is_object = out_dtype.kind == "O"
+    for idx, sample in enumerate(samples):
+        if sample is None:
+            out[idx] = None if is_object else arr[0]
+        else:
+            sub_idx, i0, i1, frac = sample
+            s_arr = sub_slices[sub_idx]
+            out[idx] = s_arr[i0] if frac < 0.5 else s_arr[i1]
+    return out
+
+
+def _fill_constant(dtype, const_val, length, is_nan):
+    """Build a constant array of the given length, preserving dtype."""
+    if np.issubdtype(dtype, np.floating):
+        filled = np.full(length, const_val, dtype=dtype)
+        filled[is_nan] = np.nan
+        return filled
+    return np.full(length, const_val, dtype=dtype)
+
+
+def _align_projected_path(orig_geom, arr_dict, x_name, y_name, crs, proj):
+    """Ensure non-coordinate array columns match projected coordinate length."""
+    px = arr_dict[x_name]
+    n_proj = len(px)
+    mismatched = {}
+    for key, val in arr_dict.items():
+        if key in (x_name, y_name, "holes", "geom_type"):
+            continue
+        if isinstance(val, np.ndarray) and len(val) != n_proj:
+            mismatched[key] = val
+
+    if not mismatched:
+        return arr_dict
+
+    is_nan = np.isnan(px)
+    const_cols = {}
+    remaining = {}
+    for key, val in mismatched.items():
+        is_const, const_val = _is_constant_values(val)
+        if is_const:
+            const_cols[key] = (val.dtype, const_val)
+            arr_dict[key] = _fill_constant(val.dtype, const_val, n_proj, is_nan)
+        else:
+            remaining[key] = val
+
+    if not remaining:
+        return arr_dict
+
+    if orig_geom.geom_type == "LineString":
+        subgeoms = [orig_geom]
+    elif orig_geom.geom_type == "MultiLineString":
+        subgeoms = list(orig_geom.geoms)
+    else:
+        return arr_dict
+
+    expected_len = sum(len(g.coords) for g in subgeoms) + max(len(subgeoms) - 1, 0)
+    if not all(len(val) == expected_len for val in remaining.values()):
+        return arr_dict
+
+    projected_line = _project_line_with_samples(orig_geom, crs, proj)
+    if projected_line is None:
+        return arr_dict
+
+    new_xs, new_ys, samples = projected_line
+    new_n = len(new_xs)
+    new_is_nan = np.isnan(new_xs)
+
+    # Re-apply constant columns to match the segment-projected vertex count.
+    for key, (col_dtype, const_val) in const_cols.items():
+        arr_dict[key] = _fill_constant(col_dtype, const_val, new_n, new_is_nan)
+
+    for key, val in remaining.items():
+        sub_slices = []
+        offset = 0
+        for g in subgeoms:
+            g_len = len(g.coords)
+            sub_slices.append(val[offset : offset + g_len])
+            offset += g_len + 1
+        arr_dict[key] = _interpolate_column(val, new_n, sub_slices, samples)
+
+    arr_dict[x_name] = new_xs
+    arr_dict[y_name] = new_ys
+    return arr_dict
 
 
 class _project_operation(Operation):
@@ -108,6 +382,7 @@ class project_path(_project_operation):
             geoms = path_to_geom_dicts(element, skip_invalid=False)
 
         projected = []
+        orig_geoms = []
         for path in geoms:
             geom = path["geometry"]
 
@@ -146,6 +421,7 @@ class project_path(_project_operation):
             if "holes" in data:
                 data.pop("holes")
             projected.append(data)
+            orig_geoms.append(geom)
 
         if len(geoms) and len(projected) == 0:
             element_name = type(element).__name__
@@ -169,7 +445,15 @@ class project_path(_project_operation):
             item = element.data[0] if element.data else None
             if item is None or (isinstance(item, dict) and "geometry" in item):
                 return element.clone(projected, crs=self.p.projection)
-            projected = [geom_dict_to_array_dict(p, [x.name, y.name]) for p in projected]
+            aligned = []
+            for orig_geom, p in zip(orig_geoms, projected):
+                arr_dict = geom_dict_to_array_dict(p, [x.name, y.name])
+                if "holes" not in arr_dict:
+                    arr_dict = _align_projected_path(
+                        orig_geom, arr_dict, x.name, y.name, crs, proj
+                    )
+                aligned.append(arr_dict)
+            projected = aligned
             if any("holes" in p for p in projected):
                 pass
             elif pd and isinstance(item, pd.DataFrame):

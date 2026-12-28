@@ -149,8 +149,21 @@ class TilePlot(GeoPlot):
         return {}, {"tile_source": tile_source(**params)}, style
 
     def _update_glyph(self, renderer, properties, mapping, glyph, source=None, data=None):
-        glyph.url = mapping["tile_source"].url
-        glyph.update(**{k: v for k, v in properties.items() if k in glyph.properties()})
+        tile_source = mapping["tile_source"]
+        glyph_props = {k: v for k, v in properties.items() if k in tile_source.properties()}
+        if type(tile_source) is not type(glyph):
+            tile_source.update(**glyph_props)
+            renderer.tile_source = tile_source
+            self.handles["glyph"] = tile_source
+        else:
+            updates = {
+                "url": tile_source.url,
+                "attribution": tile_source.attribution,
+                "min_zoom": tile_source.min_zoom,
+                "max_zoom": tile_source.max_zoom,
+            }
+            updates.update(glyph_props)
+            glyph.update(**updates)
         renderer.update(**{k: v for k, v in properties.items() if k in renderer.properties()})
 
     def _init_glyph(self, plot, mapping, properties):

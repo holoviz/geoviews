@@ -9,7 +9,13 @@ from cartopy import crs as ccrs
 from holoviews.core.data import MultiInterface
 from holoviews.core.util import cartesian_product, get_param_values
 from holoviews.operation import Operation
-from shapely.geometry import MultiPolygon, Polygon
+from shapely.geometry import (
+    LinearRing,
+    LineString,
+    MultiLineString,
+    MultiPolygon,
+    Polygon,
+)
 from shapely.geometry.collection import GeometryCollection
 
 from ..data import GeoPandasInterface
@@ -137,6 +143,30 @@ class project_path(_project_operation):
                 continue
             finally:
                 logger.setLevel(prev)
+            if isinstance(proj_geom, GeometryCollection):
+                non_empty = [g for g in proj_geom.geoms if not g.is_empty]
+                if not non_empty:
+                    continue
+                if len(non_empty) == 1:
+                    proj_geom = non_empty[0]
+                elif all(
+                    isinstance(g, (LineString, LinearRing, MultiLineString)) for g in non_empty
+                ):
+                    lines = []
+                    for g in non_empty:
+                        if isinstance(g, MultiLineString):
+                            lines.extend(g.geoms)
+                        else:
+                            lines.append(g)
+                    proj_geom = MultiLineString(lines)
+                elif all(isinstance(g, (Polygon, MultiPolygon)) for g in non_empty):
+                    polys = []
+                    for g in non_empty:
+                        if isinstance(g, MultiPolygon):
+                            polys.extend(g.geoms)
+                        else:
+                            polys.append(g)
+                    proj_geom = MultiPolygon(polys)
             if (
                 proj_geom.geom_type in ["GeometryCollection", "MultiPolygon"]
                 and len(proj_geom.geoms) == 0

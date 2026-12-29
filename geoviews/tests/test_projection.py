@@ -333,3 +333,12 @@ class TestProjection:
 
         assert np.isnan(projected.dimension_values(2)).any()
         xr.testing.assert_identical(arr, original)
+
+    def test_project_shape_linearring(self):
+        from shapely.geometry import LinearRing
+
+        ring = LinearRing([(0, 0), (0, 1), (1, 1), (0, 0)])
+        projected = gv.project(gv.Shape(ring), projection=ccrs.Mercator())
+        assert isinstance(projected.geom(), LinearRing)
+        assert projected.crs == ccrs.Mercator()
+        assert np.isfinite(projected.dimension_values(0)).all()

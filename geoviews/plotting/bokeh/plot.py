@@ -230,8 +230,18 @@ class GeoPlot(ProjectionPlot, ElementPlot):
 
     def get_data(self, element, ranges, style):
         if self._project_operation and self.geographic:
-            element = self._project_operation(element, projection=self.projection)
+            projected = self._project_operation(element, projection=self.projection)
+            self._projected_element = (element, projected)
+            element = projected
+        else:
+            self._projected_element = None
         return super().get_data(element, ranges, style)
+
+    def _apply_transforms(self, element, data, ranges, style, group=None):
+        projected = getattr(self, "_projected_element", None)
+        if projected is not None and projected[0] is element:
+            element = projected[1]
+        return super()._apply_transforms(element, data, ranges, style, group=group)
 
 
 class GeoOverlayPlot(GeoPlot, HvOverlayPlot):

@@ -209,7 +209,7 @@ class project_points(_project_operation):
         xdim, ydim = element.dimensions()[:2]
         xs, ys = (element.dimension_values(i) for i in range(2))
         coordinates = self.p.projection.transform_points(
-            element.crs, np.asarray(xs), np.asarray(ys)
+            element.crs, np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)
         )
         mask = np.isfinite(coordinates[:, 0])
         dims = [d for d in element.dimensions() if d not in (xdim, ydim)]

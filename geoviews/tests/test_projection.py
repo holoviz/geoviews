@@ -1,5 +1,6 @@
 import cartopy.crs as ccrs
 import numpy as np
+import pandas as pd
 import pytest
 from holoviews.testing import assert_data_equal
 
@@ -333,3 +334,198 @@ class TestProjection:
 
         assert np.isnan(projected.dimension_values(2)).any()
         xr.testing.assert_identical(arr, original)
+
+    def test_project_path_with_vdim_dateline_split_dataframe(self):
+        df = pd.DataFrame(
+            {"lon": [178, 179, -179, -178], "lat": [-10, -5, 5, 10], "t": [0, 1, 2, 3]}
+        )
+        path = gv.Path(df, kdims=["lon", "lat"])
+        projected = gv.project(path, projection=ccrs.PlateCarree(central_longitude=180))
+
+        lons = projected.dimension_values("lon")
+        lats = projected.dimension_values("lat")
+        ts = projected.dimension_values("t")
+        assert len(lons) == len(lats) == len(ts) == 7
+        assert np.isnan(lons[3])
+        assert np.isnan(lats[3])
+        assert np.isnan(ts[3])
+        np.testing.assert_allclose(ts[:2], [0.0, 1.0])
+        np.testing.assert_allclose(ts[-2:], [2.0, 3.0])
+        assert 1.0 < ts[2] < 2.0
+        np.testing.assert_allclose(ts[2], ts[4])
+        assert isinstance(projected.data[0], pd.DataFrame)
+        assert list(projected.data[0].columns) == ["lon", "lat", "t"]
+
+    @pytest.mark.parametrize("central_longitude", [90, 150, 180, -90])
+    def test_project_path_geodetic_with_vdim_central_longitude(self, central_longitude):
+        df = pd.DataFrame(
+            {"lon": [178, 179, -179, -178], "lat": [-10, -5, 5, 10], "t": [0, 1, 2, 3]}
+        )
+        path = gv.Path(df, kdims=["lon", "lat"], crs=ccrs.Geodetic())
+        proj = ccrs.PlateCarree(central_longitude=central_longitude)
+        projected = gv.project(path, projection=proj)
+
+        lons = projected.dimension_values("lon")
+        ts = projected.dimension_values("t")
+        assert len(lons) == 4
+        assert np.isfinite(lons).all()
+        np.testing.assert_array_equal(ts, [0, 1, 2, 3])
+
+    def test_project_path_geodetic_with_vdim_split_platecarree(self):
+        df = pd.DataFrame(
+            {"lon": [178, 179, -179, -178], "lat": [-10, -5, 5, 10], "t": [0, 1, 2, 3]}
+        )
+        path = gv.Path(df, kdims=["lon", "lat"], crs=ccrs.Geodetic())
+        projected = gv.project(path, projection=ccrs.PlateCarree())
+
+        lons = projected.dimension_values("lon")
+        ts = projected.dimension_values("t")
+        assert len(lons) == len(ts) == 7
+        assert np.isnan(lons[3])
+        assert np.isnan(ts[3])
+        np.testing.assert_allclose(ts[:2], [0.0, 1.0])
+        np.testing.assert_allclose(ts[-2:], [2.0, 3.0])
+        assert 1.0 < ts[2] < 2.0
+
+    def test_project_path_with_vdim_ndarray_and_dict(self):
+        arr = np.array(
+            [
+                [178.0, -10.0, 0.0],
+                [179.0, -5.0, 1.0],
+                [-179.0, 5.0, 2.0],
+                [-178.0, 10.0, 3.0],
+            ]
+        )
+        p_arr = gv.Path(arr, kdims=["lon", "lat"], vdims=["t"])
+        proj_arr = gv.project(p_arr, projection=ccrs.PlateCarree(central_longitude=180))
+        assert isinstance(proj_arr.data[0], np.ndarray)
+        assert proj_arr.data[0].shape == (7, 3)
+        np.testing.assert_allclose(proj_arr.data[0][[0, 1, 5, 6], 2], [0.0, 1.0, 2.0, 3.0])
+        assert np.isnan(proj_arr.data[0][3, 2])
+
+        p_dict = gv.Path(
+            {"lon": arr[:, 0], "lat": arr[:, 1], "t": arr[:, 2]},
+            kdims=["lon", "lat"],
+            vdims=["t"],
+        )
+        proj_dict = gv.project(p_dict, projection=ccrs.PlateCarree(central_longitude=180))
+        assert "geometry" not in proj_dict.data[0]
+        assert len(proj_dict.data[0]["lon"]) == len(proj_dict.data[0]["t"]) == 7
+
+    def test_project_path_with_constant_string_and_datetime_vdims(self):
+        df = pd.DataFrame(
+            {
+                "lon": [178, 179, -179, -178],
+                "lat": [-10, -5, 5, 10],
+                "const_int": [7, 7, 7, 7],
+                "const_str": ["track", "track", "track", "track"],
+                "label": ["a", "b", "c", "d"],
+                "time": pd.date_range("2026-01-01", periods=4, freq="1h"),
+            }
+        )
+        path = gv.Path(df, kdims=["lon", "lat"])
+        projected = gv.project(path, projection=ccrs.PlateCarree(central_longitude=180))
+        out = projected.data[0]
+
+        assert len(out) == 7
+        np.testing.assert_array_equal(out["const_int"].to_numpy(), [7] * 7)
+        assert list(out["const_str"]) == ["track"] * 7
+        assert out["label"].iloc[0] == "a"
+        assert out["label"].iloc[-1] == "d"
+        assert pd.isna(out["label"].iloc[3])
+        assert out["time"].iloc[0] == pd.Timestamp("2026-01-01 00:00:00")
+        assert out["time"].iloc[-1] == pd.Timestamp("2026-01-01 03:00:00")
+        assert pd.isna(out["time"].iloc[3])
+        assert (
+            pd.Timestamp("2026-01-01 01:00:00")
+            < out["time"].iloc[2]
+            < pd.Timestamp("2026-01-01 02:00:00")
+        )
+
+    @pytest.mark.parametrize(
+        "proj",
+        [
+            ccrs.Mercator(),
+            ccrs.Robinson(),
+            ccrs.Orthographic(),
+            ccrs.LambertConformal(),
+        ],
+    )
+    def test_project_path_with_vdim_densified_projection(self, proj):
+        df = pd.DataFrame({"lon": [-60.0, 60.0], "lat": [0.0, 50.0], "t": [0.0, 10.0]})
+        path = gv.Path(df, kdims=["lon", "lat"])
+        projected = gv.project(path, projection=proj)
+
+        lons = projected.dimension_values("lon")
+        ts = projected.dimension_values("t")
+        assert len(lons) == len(ts)
+        assert len(ts) > 2
+        assert ts[0] == pytest.approx(0.0)
+        assert ts[-1] == pytest.approx(10.0)
+        assert np.all(np.diff(ts) >= 0)
+
+    def test_project_path_with_vdim_nan_separated_subpaths(self):
+        df = pd.DataFrame(
+            {
+                "lon": [178, 179, -179, -178, np.nan, 20, 30, 40],
+                "lat": [-10, -5, 5, 10, np.nan, 0, 5, 10],
+                "t": [0.0, 1.0, 2.0, 3.0, np.nan, 10.0, 11.0, 12.0],
+            }
+        )
+        path = gv.Path(df, kdims=["lon", "lat"])
+        projected = gv.project(path, projection=ccrs.PlateCarree(central_longitude=180))
+        out = projected.data[0]
+
+        assert len(out) == 11
+        np.testing.assert_allclose(out["t"].iloc[[0, 1, 5, 6, 8, 9, 10]], [0, 1, 2, 3, 10, 11, 12])
+        assert np.isnan(out["t"].iloc[3])
+        assert np.isnan(out["t"].iloc[7])
+
+    def test_project_edgepaths_and_contours_with_vdim(self):
+        df = pd.DataFrame(
+            {"lon": [178, 179, -179, -178], "lat": [-10, -5, 5, 10], "t": [0, 1, 2, 3]}
+        )
+        proj = ccrs.PlateCarree(central_longitude=180)
+        ep = gv.project(gv.EdgePaths(df, kdims=["lon", "lat"]), projection=proj)
+        ct = gv.project(gv.Contours(df, kdims=["lon", "lat"], vdims=["t"]), projection=proj)
+        assert len(ep.dimension_values("lon")) == len(ep.dimension_values("t")) == 7
+        assert len(ct.dimension_values("lon")) == len(ct.dimension_values("t")) == 7
+
+    def test_project_polygons_with_constant_vdim_dateline_split(self):
+        df = pd.DataFrame(
+            {
+                "lon": [178, -178, -178, 178, 178],
+                "lat": [-5, -5, 5, 5, -5],
+                "z": [42, 42, 42, 42, 42],
+            }
+        )
+        poly = gv.Polygons(df, kdims=["lon", "lat"], crs=ccrs.Geodetic())
+        projected = gv.project(poly, projection=ccrs.PlateCarree())
+        lons = projected.dimension_values("lon")
+        zs = projected.dimension_values("z")
+        assert len(lons) == len(zs)
+        assert np.all(zs == 42)
+
+    def test_project_path_with_vdim_duplicate_vertices(self):
+        df = pd.DataFrame({"lon": [0.0, 0.0, 10.0], "lat": [0.0, 0.0, 10.0], "t": [1.0, 2.0, 3.0]})
+        path = gv.Path(df, kdims=["lon", "lat"])
+        projected = gv.project(path, projection=ccrs.Mercator())
+        assert len(projected.dimension_values("lon")) == len(projected.dimension_values("t"))
+
+    def test_project_path_with_vdim_bokeh_render(self):
+        pytest.importorskip("bokeh")
+        prev_backend = gv.Store.current_backend
+        try:
+            gv.Store.set_current_backend("bokeh")
+            df = pd.DataFrame(
+                {"lon": [178, 179, -179, -178], "lat": [-10, -5, 5, 10], "t": [0, 1, 2, 3]}
+            )
+            path = gv.Path(df, kdims=["lon", "lat"])
+            projected = gv.project(path, projection=ccrs.PlateCarree(central_longitude=180)).opts(
+                color="t"
+            )
+            plot = gv.renderer("bokeh").get_plot(projected)
+            src = plot.handles["source"].data
+            assert len(src["xs"]) == len(src["ys"]) == len(src["t"]) == len(src["color"])
+        finally:
+            gv.Store.current_backend = prev_backend
